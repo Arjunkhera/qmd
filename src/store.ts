@@ -2104,7 +2104,7 @@ export function searchFTS(db: Database, query: string, limit: number = 20, colle
       d.title,
       content.doc as body,
       d.hash,
-      bm25(documents_fts, 10.0, 1.0) as bm25_score
+      bm25(documents_fts, 10.0, 5.0, 1.0) as bm25_score
     FROM documents_fts f
     JOIN documents d ON d.id = f.rowid
     JOIN content ON content.hash = d.hash
@@ -3338,11 +3338,20 @@ export async function structuredSearch(
     docChunkMap.set(cand.file, { chunks, bestIdx });
   }
 
-  // Step 5: Rerank chunks
-  hooks?.onRerankStart?.(chunksToRerank.length);
-  const rerankStart2 = Date.now();
-  const reranked = await store.rerank(primaryQuery, chunksToRerank);
-  hooks?.onRerankDone?.(Date.now() - rerankStart2);
+  // Step 5: Rerank chunks (graceful fallback if reranker unavailable)
+  let reranked: { file: string; score: number }[];
+  try {
+    hooks?.onRerankStart?.(chunksToRerank.length);
+    const rerankStart2 = Date.now();
+    reranked = await store.rerank(primaryQuery, chunksToRerank);
+    hooks?.onRerankDone?.(Date.now() - rerankStart2);
+  } catch (err) {
+    // Reranker unavailable — fall back to RRF order with position-based scores
+    reranked = candidates.map((c, i) => ({
+      file: c.file,
+      score: 1 / (i + 1),
+    }));
+  }
 
   // Step 6: Blend RRF position score with reranker score
   const candidateMap = new Map(candidates.map(c => [c.file, {
